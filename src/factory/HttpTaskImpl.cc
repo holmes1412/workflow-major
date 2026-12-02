@@ -313,7 +313,8 @@ bool ComplexHttpTask::init_success()
 	return true;
 }
 
-/* C3: scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) */
+/* C3: RFC 3986, section 3.1:
+ * scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) */
 static bool __has_scheme(const std::string& ref)
 {
 	size_t i;

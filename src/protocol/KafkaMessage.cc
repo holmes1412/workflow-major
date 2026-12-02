@@ -249,7 +249,9 @@ static inline int parse_i16(void **buf, size_t *size, int16_t *val)
 {
 	if (*size >= 2)
 	{
-		*val = ntohs(*(int16_t *)*buf);
+		/* O4: *buf may be unaligned. */
+		memcpy(val, *buf, sizeof(int16_t));
+		*val = ntohs(*val);
 		*size -= sizeof(int16_t);
 		*buf = (int16_t *)*buf + 1;
 		return 0;
@@ -263,7 +265,9 @@ static inline int parse_i32(void **buf, size_t *size, int32_t *val)
 {
 	if (*size >= 4)
 	{
-		*val = ntohl(*(int32_t *)*buf);
+		/* O4: *buf may be unaligned. */
+		memcpy(val, *buf, sizeof(int32_t));
+		*val = ntohl(*val);
 		*size -= sizeof(int32_t);
 		*buf = (int32_t *)*buf + 1;
 		return 0;
@@ -277,7 +281,9 @@ static inline int parse_i64(void **buf, size_t *size, int64_t *val)
 {
 	if (*size >= 8)
 	{
-		*val = htonll(*(int64_t *)*buf);
+		/* O4: *buf may be unaligned. */
+		memcpy(val, *buf, sizeof(int64_t));
+		*val = htonll(*val);
 		*size -= sizeof(int64_t);
 		*buf = (int64_t *)*buf + 1;
 		return 0;
@@ -354,7 +360,8 @@ static int compress_buf(KafkaBlock *block, int compress_type, void *env)
 
 			if (c_stream->avail_out == 0)
 			{
-				/* O6: Keep the output already in nblock. */
+				/* O6: When the full block is one allocated earlier in this
+				 * call, extend it: allocate() would drop its output. */
 				size_t used = nblock.get_len();
 
 				bound_size = compressBound(c_stream->avail_in);
@@ -1266,7 +1273,7 @@ int KafkaMessage::parse_message_set(void **buf, size_t *size,
 				void *uncompressed_ptr = block.get_block();
 				size_t uncompressed_len = block.get_len();
 
-				/* M26: Inner records point into the block. Keep it first. */
+				/* M26: The inner records point into the block. */
 				uncompressed->add_item(std::move(block));
 				if (parse_message_set(&uncompressed_ptr, &uncompressed_len,
 									  check_crcs, msg_vers, record_list,
@@ -2824,10 +2831,25 @@ int KafkaResponse::parse_response()
 	return ret;
 }
 
+/* M28: Look brokers up by node id instead of scanning the list. emplace()
+ * keeps the first entry for an id, the one a scan would have found. */
+static void kafka_broker_map_ids(KafkaBrokerList *broker_list,
+								 std::map<int32_t, KafkaBroker *>& brokers)
+{
+	KafkaBroker *broker;
+
+	broker_list->rewind();
+	while ((broker = broker_list->get_next()) != NULL)
+		brokers.emplace(broker->get_node_id(), broker);
+
+	broker_list->rewind();
+}
+
 static int kafka_meta_parse_broker(void **buf, size_t *size,
 								   int api_version,
 								   KafkaBrokerList *broker_list)
 {
+	std::map<int32_t, KafkaBroker *> brokers;
 	int32_t broker_cnt;
 
 	CHECK_RET(parse_i32(buf, size, &broker_cnt));
@@ -2838,6 +2860,7 @@ static int kafka_meta_parse_broker(void **buf, size_t *size,
 		return -1;
 	}
 
+	kafka_broker_map_ids(broker_list, brokers);
 	for (int i = 0; i < broker_cnt; ++i)
 	{
 		KafkaBroker broker;
@@ -2850,68 +2873,62 @@ static int kafka_meta_parse_broker(void **buf, size_t *size,
 		if (api_version >= 1)
 			CHECK_RET(parse_string(buf, size, &ptr->rack));
 
-		broker_list->rewind();
-		KafkaBroker *last;
+		/* M28: Replace an older entry for this id in the list and the map. */
+		KafkaBroker *&last = brokers[ptr->node_id];
 
-		while ((last = broker_list->get_next()) != NULL)
+		if (last)
 		{
-			if (last->get_node_id() == broker.get_node_id())
-			{
-				broker_list->del_cur();
-				delete last;
-				break;
-			}
+			list_del(last->get_list());
+			delete last;
 		}
 
-		broker_list->add_item(std::move(broker));
+		last = broker_list->add_item(std::move(broker));
 	}
 
 	return 0;
 }
 
-static bool kafka_broker_get_leader(int leader_id, KafkaBrokerList *broker_list,
+static bool kafka_broker_get_leader(int leader_id,
+									const std::map<int32_t, KafkaBroker *>& brokers,
 									kafka_broker_t *leader)
 {
-	KafkaBroker *bbroker;
+	/* M28: Look the leader up in the map. */
+	auto it = brokers.find(leader_id);
 
-	broker_list->rewind();
-	while ((bbroker = broker_list->get_next()) != NULL)
+	if (it == brokers.end())
 	{
-		if (bbroker->get_node_id() == leader_id)
-		{
-			kafka_broker_t *broker = bbroker->get_raw_ptr();
-
-			char *host = strdup(broker->host);
-			if (host)
-			{
-				char *rack = NULL;
-
-				if (broker->rack)
-					rack = strdup(broker->rack);
-
-				if (!broker->rack || rack)
-				{
-					kafka_broker_deinit(leader);
-					*leader = *broker;
-					leader->host = host;
-					leader->rack = rack;
-					return true;
-				}
-
-				free(host);
-			}
-
-			return false;
-		}
+		errno = EBADMSG;
+		return false;
 	}
 
-	errno = EBADMSG;
+	kafka_broker_t *broker = it->second->get_raw_ptr();
+
+	char *host = strdup(broker->host);
+	if (host)
+	{
+		char *rack = NULL;
+
+		if (broker->rack)
+			rack = strdup(broker->rack);
+
+		if (!broker->rack || rack)
+		{
+			kafka_broker_deinit(leader);
+			*leader = *broker;
+			leader->host = host;
+			leader->rack = rack;
+			return true;
+		}
+
+		free(host);
+	}
+
 	return false;
 }
 
 static int kafka_meta_parse_partition(void **buf, size_t *size,
 									  KafkaMeta *meta,
-									  KafkaBrokerList *broker_list)
+									  const std::map<int32_t, KafkaBroker *>& brokers)
 {
 	int32_t leader_id;
 	int32_t replica_cnt, isr_cnt;
@@ -2920,7 +2937,8 @@ static int kafka_meta_parse_partition(void **buf, size_t *size,
 
 	CHECK_RET(parse_i32(buf, size, &partition_cnt));
 
-	if (partition_cnt < 0)
+	/* M27: error, index, leader, replica count and ISR count: 18 bytes */
+	if (partition_cnt < 0 || (size_t)partition_cnt > *size / 18)
 	{
 		errno = EBADMSG;
 		return -1;
@@ -2951,11 +2969,18 @@ static int kafka_meta_parse_partition(void **buf, size_t *size,
 
 		/* M21: No leader for now. Keep the partition with its error. */
 		if (leader_id >= 0 &&
-			!kafka_broker_get_leader(leader_id, broker_list, &partition[i]->leader))
+			!kafka_broker_get_leader(leader_id, brokers, &partition[i]->leader))
 			break;
 
 		if (parse_i32(buf, size, &replica_cnt) < 0)
 			break;
+
+		/* C6: Bounded by the response: 4 bytes each. */
+		if (replica_cnt < 0 || (size_t)replica_cnt > *size / 4)
+		{
+			errno = EBADMSG;
+			break;
+		}
 
 		if (!meta->create_replica_nodes(i, replica_cnt))
 			break;
@@ -2975,6 +3000,13 @@ static int kafka_meta_parse_partition(void **buf, size_t *size,
 
 		if (parse_i32(buf, size, &isr_cnt) < 0)
 			break;
+
+		/* C6: Bounded by the response: 4 bytes each. */
+		if (isr_cnt < 0 || (size_t)isr_cnt > *size / 4)
+		{
+			errno = EBADMSG;
+			break;
+		}
 
 		if (!meta->create_isr_nodes(i, isr_cnt))
 			break;
@@ -3019,9 +3051,11 @@ static int kafka_meta_parse_topic(void **buf, size_t *size,
 								  KafkaMetaList *meta_list,
 								  KafkaBrokerList *broker_list)
 {
+	std::map<int32_t, KafkaBroker *> brokers;
 	KafkaMetaList lst;
 	int32_t topic_cnt;
 
+	kafka_broker_map_ids(broker_list, brokers);
 	CHECK_RET(parse_i32(buf, size, &topic_cnt));
 	for (int32_t topic_idx = 0; topic_idx < topic_cnt; ++topic_idx)
 	{
@@ -3043,7 +3077,7 @@ static int kafka_meta_parse_topic(void **buf, size_t *size,
 		if (api_version >= 1)
 			CHECK_RET(parse_i8(buf, size, &ptr->is_internal));
 
-		CHECK_RET(kafka_meta_parse_partition(buf, size, &new_mta, broker_list));
+		CHECK_RET(kafka_meta_parse_partition(buf, size, &new_mta, brokers));
 
 		lst.add_item(std::move(new_mta));
 	}
@@ -3348,30 +3382,19 @@ int KafkaResponse::parse_findcoordinator(void **buf, size_t *size)
 }
 
 static bool kafka_meta_find_or_add_topic(const std::string& topic_name,
-										 KafkaMetaList *meta_list)
+										 KafkaMetaList *meta_list,
+										 std::set<std::string>& topics)
 {
-	meta_list->rewind();
-	bool find = false;
-	KafkaMeta *meta;
+	/* M28: topics holds the topics in meta_list. */
+	if (topics.count(topic_name))
+		return true;
 
-	while ((meta = meta_list->get_next()) != NULL)
-	{
-		if (topic_name == meta->get_topic())
-		{
-			find = true;
-			break;
-		}
-	}
+	KafkaMeta tmp;
+	if (!tmp.set_topic(topic_name))
+		return false;
 
-	if (!find)
-	{
-		KafkaMeta tmp;
-		if (!tmp.set_topic(topic_name))
-			return false;
-
-		meta_list->add_item(tmp);
-	}
-
+	meta_list->add_item(tmp);
+	topics.insert(topic_name);
 	return true;
 }
 
@@ -3380,10 +3403,13 @@ static int kafka_cgroup_parse_member(void **buf, size_t *size,
 									 KafkaMetaList *meta_list,
 									 int api_version)
 {
+	std::set<std::string> topics;
+	KafkaMeta *meta;
 	int32_t member_cnt = 0;
 	CHECK_RET(parse_i32(buf, size, &member_cnt));
 
-	if (member_cnt < 0)
+	/* M27: lengths of the member id and the metadata: 6 bytes */
+	if (member_cnt < 0 || (size_t)member_cnt > *size / 6)
 	{
 		errno = EBADMSG;
 		return -1;
@@ -3391,6 +3417,11 @@ static int kafka_cgroup_parse_member(void **buf, size_t *size,
 
 	if (!cgroup->create_members(member_cnt))
 		return -1;
+
+	/* M28: Look the member topics up in a set, not by scanning meta_list. */
+	meta_list->rewind();
+	while ((meta = meta_list->get_next()) != NULL)
+		topics.insert(meta->get_topic());
 
 	kafka_member_t **member = cgroup->get_members();
 	int32_t i;
@@ -3437,7 +3468,7 @@ static int kafka_cgroup_parse_member(void **buf, size_t *size,
 
 			list_add_tail(toppar->get_list(), &member[i]->toppar_list);
 
-			if (!kafka_meta_find_or_add_topic(topic_name, meta_list))
+			if (!kafka_meta_find_or_add_topic(topic_name, meta_list, topics))
 				return -1;
 		}
 
@@ -3640,34 +3671,44 @@ int KafkaResponse::parse_apiversions(void **buf, size_t *size)
 	int16_t error;
 	int32_t api_cnt;
 	int32_t throttle_time;
+	kafka_api_version_t *p;
+	int32_t i;
 
 	CHECK_RET(parse_i16(buf, size, &error));
 	CHECK_RET(parse_i32(buf, size, &api_cnt));
-	if (api_cnt < 0)
+	/* L15: An entry takes 6 bytes. */
+	if (api_cnt < 0 || (size_t)api_cnt > *size / 6)
 	{
 		errno = EBADMSG;
 		return -1;
 	}
 
-	void *p = malloc(api_cnt * sizeof(kafka_api_version_t));
+	/* L15: Parse into a new array, and replace the one in this->api only
+	 * after the whole response has been parsed. */
+	p = (kafka_api_version_t *)malloc(api_cnt * sizeof(kafka_api_version_t));
 	if (!p)
 		return -1;
 
-	this->api->api = (kafka_api_version_t *)p;
-	this->api->elements = api_cnt;
-
-	for (int32_t i = 0; i < api_cnt; ++i)
+	for (i = 0; i < api_cnt; ++i)
 	{
-		CHECK_RET(parse_i16(buf, size, &this->api->api[i].api_key));
-		CHECK_RET(parse_i16(buf, size, &this->api->api[i].min_ver));
-		CHECK_RET(parse_i16(buf, size, &this->api->api[i].max_ver));
+		if (parse_i16(buf, size, &p[i].api_key) < 0 ||
+			parse_i16(buf, size, &p[i].min_ver) < 0 ||
+			parse_i16(buf, size, &p[i].max_ver) < 0)
+			break;
 	}
 
-	if (this->api_version >= 1)
-		CHECK_RET(parse_i32(buf, size, &throttle_time));
+	if (i != api_cnt ||
+		(this->api_version >= 1 && parse_i32(buf, size, &throttle_time) < 0))
+	{
+		free(p);
+		return -1;
+	}
 
-	std::sort(this->api->api, this->api->api + api_cnt, kafka_api_version_cmp);
-	this->api->features = kafka_get_features(this->api->api, api_cnt);
+	std::sort(p, p + api_cnt, kafka_api_version_cmp);
+	free(this->api->api);
+	this->api->api = p;
+	this->api->elements = api_cnt;
+	this->api->features = kafka_get_features(p, api_cnt);
 	return 0;
 }
 

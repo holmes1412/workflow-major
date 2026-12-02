@@ -383,6 +383,16 @@ int URIParser::parse(const char *str, ParsedURI& uri)
 		}
 	}
 
+	/* O11: No control characters in the query, fragment and path. */
+	for (int i = URI_QUERY; i < URI_PART_ELEMENTS; i++)
+	{
+		for (size_t j = start_idx[i]; j < end_idx[i]; j++)
+		{
+			if ((unsigned char)str[j] < 0x20 || str[j] == 0x7f)
+				return -1;
+		}
+	}
+
 	char **dst[URI_PART_ELEMENTS] = {&uri.scheme, &uri.userinfo, &uri.host, &uri.port,
 					 &uri.query, &uri.fragment, &uri.path};
 

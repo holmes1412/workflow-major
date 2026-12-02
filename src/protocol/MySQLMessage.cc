@@ -148,6 +148,10 @@ int MySQLMessage::encode(struct iovec vectors[], int max)
 
 	do
 	{
+		/* L5: Check before writing the two vectors of a packet. */
+		if (i + 2 > max)
+			break;
+
 		length = (nleft >= MYSQL_PAYLOAD_MAX ? MYSQL_PAYLOAD_MAX
 											 : (uint32_t)nleft);
 		head = heads_[seqid];
@@ -159,9 +163,6 @@ int MySQLMessage::encode(struct iovec vectors[], int max)
 		vectors[i].iov_base = const_cast<unsigned char *>(p);
 		vectors[i].iov_len = length;
 		i++;
-
-		if (i > max)//overflow
-			break;
 
 		if (nleft < MYSQL_PAYLOAD_MAX)
 			return i;
@@ -567,7 +568,7 @@ int MySQLRSAAuthRequest::rsa_encrypt(void *ctx)
 		for (i = 0; i < pass.size(); i++)
 			pass[i] = password_[i] ^ seed_[i % 20];
 
-		/* M7: The key comes from the server, size the output by it. */
+		/* M7: The key comes from the server: size the output by it. */
 		if (EVP_PKEY_encrypt(pkey_ctx, NULL, &outlen,
 							 (const unsigned char *)pass.c_str(), i) > 0)
 		{

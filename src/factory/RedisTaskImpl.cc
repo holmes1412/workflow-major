@@ -245,6 +245,10 @@ bool ComplexRedisTask::need_redirect()
 			std::string url;
 			url.append(uri_.scheme);
 			url.append("://");
+			/* O10: An empty endpoint means the current host with a new port.
+			 * An IPv6 endpoint such as "::1:6380" also starts with ':'. */
+			if (hostport.rfind(':') == 0 && uri_.host)
+				url.append(uri_.host);
 			url.append(hostport);
 
 			URIParser::parse(url, uri);

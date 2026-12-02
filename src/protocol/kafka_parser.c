@@ -1073,8 +1073,9 @@ static int scram_handle_server_first_message(const char *buf, size_t len,
 	if (scram_get_attr(&in, 'i', &out) == 0)
 	{
 		itcnt = (int)strtoul((const char *)out.iov_base, (char **)&endptr, 10);
+		/* M15: At least 4096 (RFC 7677), as Kafka's own client requires. */
 		if ((const char *)out.iov_base != endptr && *endptr == '\0' &&
-			itcnt <= 1000000)
+			itcnt >= 4096 && itcnt <= 1000000)
 		{
 			ret = scram_build_client_final_message(&sasl->scram, itcnt, &salt,
 												   &in, &server_nonce, &out,

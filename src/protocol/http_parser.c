@@ -16,6 +16,7 @@
   Author: Xie Han (xiehan@sogou-inc.com)
 */
 
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include "list.h"
@@ -340,7 +341,8 @@ static int __parse_start_line(const char *ptr, size_t len,
 			return 1;
 		}
 
-		if (ptr[i] == '\0')
+		/* O11: No control characters but HTAB, as in header values. */
+		if ((unsigned char)ptr[i] < ' ' && ptr[i] != '\t')
 			return -2;
 	}
 
@@ -724,7 +726,8 @@ static int __parse_transfer_encoding(const char *p, const char *end,
 	}
 }
 
-/* L1: Body length from all Content-Length and Transfer-Encoding fields. */
+/* L1: The body length of a received message, from all its Content-Length and
+ * Transfer-Encoding fields (RFC 9112 section 6.3). */
 static int __check_message_length(http_parser_t *parser)
 {
 	size_t length = (size_t)-1;
@@ -895,9 +898,30 @@ int http_parser_get_body(const void **body, size_t *size,
 	return 1;
 }
 
+/* O11: A CR or LF in a value set by the application would add header
+ * lines, or a whole message, on the wire. */
+static int __has_crlf(const void *buf, size_t len)
+{
+	if (memchr(buf, '\r', len) || memchr(buf, '\n', len))
+	{
+		errno = EINVAL;
+		return 1;
+	}
+
+	return 0;
+}
+
+static char *__strdup_no_crlf(const char *str)
+{
+	if (__has_crlf(str, strlen(str)))
+		return NULL;
+
+	return strdup(str);
+}
+
 int http_parser_set_method(const char *method, http_parser_t *parser)
 {
-	method = strdup(method);
+	method = __strdup_no_crlf(method);
 	if (method)
 	{
 		free(parser->method);
@@ -910,7 +934,7 @@ int http_parser_set_method(const char *method, http_parser_t *parser)
 
 int http_parser_set_uri(const char *uri, http_parser_t *parser)
 {
-	uri = strdup(uri);
+	uri = __strdup_no_crlf(uri);
 	if (uri)
 	{
 		free(parser->uri);
@@ -923,7 +947,7 @@ int http_parser_set_uri(const char *uri, http_parser_t *parser)
 
 int http_parser_set_version(const char *version, http_parser_t *parser)
 {
-	version = strdup(version);
+	version = __strdup_no_crlf(version);
 	if (version)
 	{
 		free(parser->version);
@@ -936,7 +960,7 @@ int http_parser_set_version(const char *version, http_parser_t *parser)
 
 int http_parser_set_code(const char *code, http_parser_t *parser)
 {
-	code = strdup(code);
+	code = __strdup_no_crlf(code);
 	if (code)
 	{
 		free(parser->code);
@@ -949,7 +973,7 @@ int http_parser_set_code(const char *code, http_parser_t *parser)
 
 int http_parser_set_phrase(const char *phrase, http_parser_t *parser)
 {
-	phrase = strdup(phrase);
+	phrase = __strdup_no_crlf(phrase);
 	if (phrase)
 	{
 		free(parser->phrase);
@@ -964,6 +988,9 @@ int http_parser_add_header(const void *name, size_t name_len,
 						   const void *value, size_t value_len,
 						   http_parser_t *parser)
 {
+	if (__has_crlf(name, name_len) || __has_crlf(value, value_len))
+		return -1;
+
 	if (__add_message_header((const char *)name, name_len,
 							 (const char *)value, value_len,
 							 parser) >= 0)
@@ -981,6 +1008,9 @@ int http_parser_set_header(const void *name, size_t name_len,
 						   const void *value, size_t value_len,
 						   http_parser_t *parser)
 {
+	if (__has_crlf(name, name_len) || __has_crlf(value, value_len))
+		return -1;
+
 	if (__set_message_header((const char *)name, name_len,
 							 (const char *)value, value_len,
 							 parser) >= 0)

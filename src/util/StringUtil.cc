@@ -52,7 +52,9 @@ static size_t __url_decode(char *str)
 
 	while (*data)
 	{
-		if (*data == '%' && isxdigit(data[1]) && isxdigit(data[2]))
+		/* O12: The ctype functions take unsigned char values. */
+		if (*data == '%' && isxdigit((unsigned char)data[1]) &&
+			isxdigit((unsigned char)data[2]))
 		{
 			*dest = __hex_to_int(data + 1);
 			data += 2;
@@ -83,7 +85,9 @@ std::string StringUtil::url_encode(const std::string& str)
 
 	while (cur < end)
 	{
-		if (isalnum(*cur) || *cur == '-' || *cur == '_' || *cur == '.' ||
+		/* O12: The ctype functions take unsigned char values. */
+		if (isalnum((unsigned char)*cur) ||
+			*cur == '-' || *cur == '_' || *cur == '.' ||
 			*cur == '!' || *cur == '~' || *cur == '*' || *cur == '\'' ||
 			*cur == '(' || *cur == ')' || *cur == ':' || *cur == '/' ||
 			*cur == '@' || *cur == '?' || *cur == '#' || *cur == '&')
@@ -115,7 +119,9 @@ std::string StringUtil::url_encode_component(const std::string& str)
 
 	while (cur < end)
 	{
-		if (isalnum(*cur) || *cur == '-' || *cur == '_' || *cur == '.' ||
+		/* O12: The ctype functions take unsigned char values. */
+		if (isalnum((unsigned char)*cur) ||
+			*cur == '-' || *cur == '_' || *cur == '.' ||
 			*cur == '!' || *cur == '~' || *cur == '*' || *cur == '\'' ||
 			*cur == '(' || *cur == ')')
 		{
@@ -190,7 +196,8 @@ std::string StringUtil::strip(const std::string& str)
 
 		while (cur < end)
 		{
-			if (!isspace(*cur))
+			/* O12: The ctype functions take unsigned char values. */
+			if (!isspace((unsigned char)*cur))
 				break;
 
 			cur++;
@@ -198,7 +205,7 @@ std::string StringUtil::strip(const std::string& str)
 
 		while (end > cur)
 		{
-			if (!isspace(*(end - 1)))
+			if (!isspace((unsigned char)*(end - 1)))
 				break;
 
 			end--;

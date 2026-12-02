@@ -248,7 +248,7 @@ static int __default_family()
 	return family;
 }
 
-/* M20: DnsCache frees untagged lists with DnsUtil::freeaddrinfo(). */
+/* M20: DnsCache frees untagged lists with protocol::DnsUtil::freeaddrinfo() */
 static struct addrinfo *__copy_addrinfo(const struct addrinfo *src)
 {
 	struct addrinfo *res = NULL;
@@ -293,11 +293,12 @@ static int __readaddrinfo_line(char *p, const char *name, const char *port,
 
 	while (1)
 	{
-		while (isspace(*p))
+		/* O12: The ctype functions take unsigned char values. */
+		while (isspace((unsigned char)*p))
 			p++;
 
 		start = p;
-		while (*p != '\0' && !isspace(*p))
+		while (*p != '\0' && !isspace((unsigned char)*p))
 			p++;
 
 		if (start == p)
@@ -482,9 +483,10 @@ void WFResolverTask::dispatch()
 		struct in6_addr addr;
 		int ret;
 
+		/* O12: The ctype functions take unsigned char values. */
 		if (strchr(host_, ':'))
 			ret = inet_pton(AF_INET6, host_, &addr);
-		else if (isdigit(back) && isdigit(front))
+		else if (isdigit((unsigned char)back) && isdigit((unsigned char)front))
 			ret = inet_pton(AF_INET, host_, &addr);
 		else if (front == '/')
 			ret = 1;

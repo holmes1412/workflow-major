@@ -693,7 +693,10 @@ bool __ComplexKafkaTask::finish_once()
 		this->get_resp()->set_api_type(req->get_api_type());
 		this->get_resp()->set_api_version(req->get_api_version());
 
-		/* M22: Re-encode on retry, and rewind the records only if sent. */
+		/* M22: A retry encodes the request again. encode() appends to the
+		 * request buffers and moves each partition's record cursor past the
+		 * records it takes, so drop the old encoding, and if this attempt did
+		 * send the request, rewind the partitions that had records to send. */
 		req->clear_buf();
 		if (user_request_sent && req->get_api_type() == Kafka_Produce)
 		{

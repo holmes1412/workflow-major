@@ -77,7 +77,8 @@ int mysql_parser_parse(const void *buf, size_t len, mysql_parser_t *parser)
 //	const char *end = (const char *)buf + len;
 	int ret;
 
-	/* H2: A packet without payload. buf may be NULL. */
+	/* H2: A packet without payload: nothing new to parse, and buf
+	 * may be NULL. */
 	if (parser->offset >= len)
 		return -2;
 

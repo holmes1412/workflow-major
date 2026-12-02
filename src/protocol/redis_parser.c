@@ -42,14 +42,16 @@ enum
 	REDIS_PARSE_END
 };
 
-/* H7: An unfinished array. Its elements are allocated as they arrive. */
+/* H7: An unfinished array: reply->elements of its size elements have been
+ * allocated, and reply->element has room for capacity of them. H8: Its
+ * elements are at the given depth (those of the top-level reply at 1). */
 struct __redis_read_record
 {
 	struct list_head list;
 	redis_reply_t *reply;
 	size_t size;
 	size_t capacity;
-	int depth;		/* H8: depth of its elements */
+	int depth;
 };
 
 void redis_reply_deinit(redis_reply_t *reply)
@@ -211,7 +213,8 @@ static int __redis_parse_line(redis_parser_t *parser)
 		return 1;
 
 	case '$':
-		if (!isdigit(*str))
+		/* O12: The ctype functions take unsigned char values. */
+		if (!isdigit((unsigned char)*str))
 		{
 			if (str[0] == '-' && str[1] == '1')
 			{
@@ -235,7 +238,7 @@ static int __redis_parse_line(redis_parser_t *parser)
 		return 0;
 
 	case '*':
-		if (!isdigit(*str))
+		if (!isdigit((unsigned char)*str))
 		{
 			if (str[0] == '-' && str[1] == '1')
 			{
@@ -408,7 +411,8 @@ static int __redis_parse_done(redis_reply_t *reply, char *buf, int depth)
 	return 1;
 }
 
-/* H7: Go on with the innermost unfinished array, or finish the message. */
+/* H7: The current reply is complete: go on with the next element of the
+ * innermost unfinished array, or finish the message. */
 static int __redis_parse_next(redis_parser_t *parser)
 {
 	struct __redis_read_record *node;
@@ -440,7 +444,8 @@ static int __redis_split_inline_command(redis_parser_t *parser)
 
 	while (msg != end)
 	{
-		while (msg != end && isspace(*msg))
+		/* O12: The ctype functions take unsigned char values. */
+		while (msg != end && isspace((unsigned char)*msg))
 			msg++;
 
 		if (msg == end)
@@ -448,7 +453,7 @@ static int __redis_split_inline_command(redis_parser_t *parser)
 
 		arr_size++;
 
-		while (msg != end && !isspace(*msg))
+		while (msg != end && !isspace((unsigned char)*msg))
 			msg++;
 	}
 
@@ -468,14 +473,14 @@ static int __redis_split_inline_command(redis_parser_t *parser)
 
 	while (msg != end)
 	{
-		while (msg != end && isspace(*msg))
+		while (msg != end && isspace((unsigned char)*msg))
 			msg++;
 
 		if (msg == end)
 			break;
 
 		cur = msg;
-		while (cur != end && !isspace(*cur))
+		while (cur != end && !isspace((unsigned char)*cur))
 			cur++;
 
 		redis_reply_set_string(msg, cur - msg, *ele);
@@ -517,8 +522,9 @@ int redis_parser_append_message(const void *buf, size_t *size,
 
 	memcpy(parser->msgbuf + parser->msgsize, buf, *size);
 	parser->msgsize += *size;
-	if (parser->msgsize > 0 && (isalpha(*parser->msgbuf) ||
-								isspace(*parser->msgbuf)))
+	/* O12: The ctype functions take unsigned char values. */
+	if (parser->msgsize > 0 && (isalpha((unsigned char)*parser->msgbuf) ||
+								isspace((unsigned char)*parser->msgbuf)))
 	{
 		while (parser->msgidx < parser->msgsize &&
 			*(parser->msgbuf + parser->msgidx) != '\n')
